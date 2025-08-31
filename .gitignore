@@ -1,0 +1,39 @@
+# General
+.DS_Store
+*.log
+*.tmp
+*.swp
+.idea/
+.vscode/
+.history/
+
+# Git
+.git/
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.venv/
+venv/
+env/
+.env
+
+# Node / JS
+node_modules/
+package-lock.json
+pnpm-lock.yaml
+yarn.lock
+
+# Solidity / EVM toolchains
+cache/
+out/
+artifacts/
+typechain/
+
+# Build / dist
+dist/
+build/
+
