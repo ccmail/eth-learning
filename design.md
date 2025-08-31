@@ -198,6 +198,178 @@ AI/算法负责在给定风控与约束下，为每个机会做**组合优化**�
 6. Settlement 汇总 PNL、更新库存，触发“是否需要再平衡”的判定。
 
 ### 10.2 DEX↔CEX
+1. Market Gateway 发现 DEX 与 CEX 间的可成交差价与深度匹配。
+2. Opportunity Engine 计算净收益（扣除 Gas、聚合器费率、滑点、CEX 手续费、资金费率），判断是否超过门槛。
+3. Planner 生成执行草案：如在 CEX 以限价买入 Qa，同时在 DEX 通过聚合器以受限滑点卖出 Qb，或反向；给出 TTL/Deadline、分单策略与幂等键。
+4. Risk Guard 读取链上参数（最大滑点、白名单、暂停状态）与链下规则（库存、API 额度、账户健康），通过则下发执行。
+5. Executors 并发执行：
+   - DEX 侧：调用 StrategyRouter.executeDexSwap(plan)，强制 `minAmountOut` 与 `deadline`；
+   - CEX 侧：同时下达限价单，跟踪成交，必要时追价/撤单；
+   - 任何一侧失败则按“减少敞口优先”的回滚策略收敛。
+6. Settlement 对账并生成事件，Inventory 判断是否需要再平衡。
+
+说明：仅当 DEX 路径的滑点、Gas 可控且成交概率高时采用 DEX↔CEX；否则优先 CEX↔CEX 对冲。
+
+---
+
+## 11. 模块规格（详细）
+
+### 11.1 链上合约规格
+- ParameterStore
+  - 参数：`maxSlippageBps`、`perTxLimit`、`dailyLimit`、`paused`、`aggregatorWhitelist`、`pairWhitelist`。
+  - 接口：`setMaxSlippageBps(uint256)`、`setPerTxLimit(uint256)`、`setDailyLimit(uint256)`、`pause()`、`unpause()`、`setAggregator(address,bool)`、`setPair(address,address,bool)`。
+  - 事件：参数变更、白名单变更、暂停/恢复。
+  - 约束与不变式：`maxSlippageBps ≤ 10000`；暂停态拒绝 Router 调用；后续将加入额度扣减计数器（per-tx/daily 实际消耗）。
+- StrategyRouter
+  - 结构体 `SwapPlan`：`aggregator`、`tokenIn`、`tokenOut`、`amountIn`、`minAmountOut`、`to`、`deadline`、`data`。
+  - 执行：校验暂停、聚合器白名单、交易对白名单、截止时间与边界；调用聚合器适配（后续迭代）；事件化记录 `SwapExecuted`（含关联 ID）。
+  - 安全：强制 `minAmountOut`，仅 `EXECUTOR_ROLE` 可调；后续加入 `ReentrancyGuard` 与 Allowance 管理（最小授权、及时回收）。
+- Vault
+  - 功能：ETH/ERC20 托管与提取；仅 `OWNER_ROLE` 可提取。
+  - 安全：后续引入提币限额/队列、延迟与多签审批；所有动作事件化。
+- 治理/升级
+  - 采用 OpenZeppelin `AccessControl` + `TimelockController`；关键变更需 Timelock + 多签执行。
+  - UUPS/Proxy 升级；升级权由 Timelock 控制；紧急 `pause` 可快速冻结执行入口。
+
+### 11.2 链下系统规格
+- Market Gateway
+  - 职责：统一行情（Ticker/OrderBook/Trades）与账户（Balance/Position）；WS 优先、REST 兜底；节流/重连与时间同步。
+  - 连接器：为各 CEX/DEX 提供独立模块，输出归一化模型；支持回放源（文件/本地缓存）。
+- Opportunity Engine
+  - 净收益模型：`edge_bps = (p_sell - p_buy)/mid * 10_000 - fees - slip - gas - funding - fx`。
+  - 过滤：按最小成交量、盘口深度、API 频率预算、账户持仓阈值筛选。
+- Planner（确定性起步，逐步引入 AI）
+  - 输出计划：对冲配对、分单、每腿限价、截止时间、执行顺序与并发度、幂等键（venue+symbol+ts+nonce）。
+  - AI 预测（后续）：成交概率、潜在滑点、延迟分布；作为阈值与权重输入。
+- Risk Guard
+  - 链上参数校验：读取 `ParameterStore` 的滑点/白名单/暂停；（后续）读取额度计数器与剩余额度。
+  - 链下规则：账户健康度（保证金率/借贷）、风控黑名单、单策略敞口上限、当日失败次数阈值。
+- Executors
+  - 统一接口：`place_limit`、`cancel`、`get_order`、`get_fills`；
+  - 幂等：业务 id → 本地订单 id 映射；重试阶梯与截止时间；部分成交下的同步对冲；失败优先降敞口。
+- Inventory Manager
+  - 指标：各所/各币种可用、在途、占用保证金；阈值触发再平衡/归还借币；
+  - 再平衡方式：跨链桥/稳定币通道/内部资金划转；估算成本与时间。
+- Settlement & Reconciliation
+  - 账本：双分录（debit/credit）；实体：Account、Asset、Trade、Transfer、Fee、PNL；
+  - 周期：T+0 实时聚合、T+1 对账修正；异常回放与人工确认流程。
+- Observability
+  - 指标：胜率、PNL、滑点、下单/成交延迟、撤单失败率、API 失败率；
+  - 告警：熔断触发、余额告急、失败连续 N 次、胜率/PNL 低于阈值。
+- Data Persistence
+  - 形态：`JSONL → DuckDB/Parquet` 起步；按日期/品种分区；
+  - 保留：行情（L2）、订单/成交、事件、异常；可回放与审计。
+
+---
+
+## 12. 数据模型（契约）
+
+### 12.1 统一类型（链下，建议 Pydantic/dataclasses）
+- Ticker: `{ symbol, bid, ask, ts }`
+- OrderBook: `{ symbol, bids: [(p,q)], asks: [(p,q)], ts }`
+- Balance: `{ venue, asset, free, locked, ts }`
+- Opportunity: `{ symbol, venue_buy, venue_sell, qty, edge_bps, costs, ts }`
+- Plan: `{ type, legs: [ { venue, side, price, qty, tif, deadline } ], idem_key, min_edge_bps, ttl }`
+- ExecutionResult: `{ idem_key, status, fills: [...], fees, latency_ms }`
+- Fill: `{ venue, order_id, price, qty, fee, ts }`
+- InventorySnapshot: `{ venue, asset, free, borrowed, margin_ratio, ts }`
+
+### 12.2 链上事件（建议）
+- SwapExecuted(executor, aggregator, tokenIn, tokenOut, amountIn, minAmountOut, to, idemKey)
+- ParamChanged(name, value, txSender)
+- Paused/Unpaused(caller)
+
+说明：链下使用 `idemKey` 关联一次完整的对冲执行，便于审计与回放。
+
+---
+
+## 13. 执行算法（要点）
+
+### 13.1 CEX↔CEX 对冲状态机
+- 状态：Planned → Submitted → PartiallyFilled → Hedging → Completed/Failed → Reconcile。
+- 并发：双边并发下单；若一侧成交领先，另一侧跟随追价；达最大滑点/时间窗则撤单并对冲剩余敞口。
+- 失败处理：网络/撮合失败 → 重试阶梯（指数退避）→ 降级至更小尺寸或放弃 → 记录异常并熔断计数。
+
+### 13.2 DEX↔CEX 路径
+- DEX 一腿通过 Router + 聚合器，必须满足 `minAmountOut` 与 `deadline`；
+- CEX 一腿以限价或 IOC；DEX 失败则撤回 CEX 悬挂单并对冲残余；
+- 仅在 DEX 流动性充足且 Gas 可控时启用；否则禁用该路径。
+
+---
+
+## 14. 治理与安全
+- 角色与权限：`OWNER_ROLE`（多签）、`PAUSER_ROLE`（值班）、`EXECUTOR_ROLE`（链下执行器）；
+- Timelock：参数变更/升级需排队与延时执行；紧急 `pause` 不走延时；
+- 升级：UUPS/Proxy，升级合约需经过 Timelock + 多签；
+- 资金安全：Vault 提币限额/队列/延迟；白名单收款地址；
+- Allowance 管理：按聚合器最小授权并在执行后回收；
+- 防重入与检查：`ReentrancyGuard`，强校验 `deadline`/`minAmountOut`/白名单；
+- 审计：关键操作与执行路径事件化；链下定期对账并与链上事件匹配。
+
+---
+
+## 15. 测试与 CI 计划
+
+### 15.1 Foundry（合约）
+- 单元：ParameterStore（边界/权限）、StrategyRouter（白名单/截止/事件）、Vault（存取/权限/重入）。
+- Fuzz：`amountIn/minAmountOut/deadline` 边界；白名单外永不通过；暂停态拒绝。
+- 集成：Mock Aggregator + Router 调用，断言 `SwapExecuted` 与约束；覆盖率 ≥ 80%（逐步提高）。
+
+### 15.2 Python（链下）
+- 单元：配置加载、机会识别、计划生成、风控校验、执行幂等。
+- 集成：录制行情回放，验证端到端产出与日志；失败/超时/部分成交回放。
+- 质量：`pytest` + `coverage`、`mypy`、`ruff`；覆盖率 ≥ 70%（逐步提高）。
+
+### 15.3 CI/CD
+- 分支保护：必须通过合约与链下测试；
+- 作业：`forge build/test`、`pytest`、静态检查、合约大小限制；
+- 构件：测试报告/覆盖率/工件（ABI/bytecode）。
+
+---
+
+## 16. 运维与运行手册（Runbook）
+- 环境：分 `dev/staging/prod`，RPC/密钥分离；密钥用 Secret Manager 管理。
+- 部署：合约迁移、验证与参数初始化；生成合约地址与 ABI；
+- 启动：链下服务分模块启动（行情、机会、执行、对账）；
+- 监控：核心指标阈值与报警渠道；
+- 故障：快速 `pause`/`unpause` 流程；订单积压/API 异常的降级方案；
+- 再平衡：周期性任务与审批流；
+- 审计：每日对账报告与异常处理记录。
+
+---
+
+## 17. 下一步开发清单（AI 可执行）
+
+优先级 P0（打通安全与可测基础）：
+- 合约：
+  - 替换为 OpenZeppelin `AccessControl` + `TimelockController`；接入 `ReentrancyGuard`；
+  - `ParameterStore` 增加 per-tx/daily 实际额度计数器与复位策略（按 UTC 日切换）。
+  - `StrategyRouter` 接入 Mock Aggregator 适配接口，完善 `SwapExecuted` 事件字段（加入 `idemKey`）。
+- 测试：
+  - Foundry 增加事件断言与 fuzz；
+  - 链下新增 `pytest` 基础测试骨架与 fixtures（opportunity/plan）。
+
+优先级 P1（最小可执行 DEX↔CEX）：
+- 合约：0x/1inch 适配器接口定义与白名单；Allowance 最小授权与回收路径。
+- 链下：
+  - 统一类型定义（dataclasses/pydantic）；
+  - Risk Guard 读取链上参数与本地阈值；
+  - Executors 基础幂等与重试框架；
+  - 端到端集成测试（Anvil + 回放）。
+
+优先级 P2（CEX↔CEX 对冲闭环）：
+- 连接器：优先实现 2 家 CEX 现货/永续的下单/撤单/查询；
+- 机会识别：加入实际费率/资金费模型与深度约束；
+- Planner：分单与并发策略；
+- Inventory：库存监测与再平衡规则；
+- Settlement：双分录账本与异常回放工具。
+
+优先级 P3（可观测性与治理完善）：
+- 指标与日志结构化、告警；
+- Timelock 治理流程文档化；
+- CI：GitHub Actions 集成 Foundry/Python 测试与静态检查。
+
+备注：每个子任务在提交前需补测试（或最小可复现脚本），提交信息遵循 `type(scope): subject`。
 1. 发现 DEX 上 ETH/USDT 报价偏高。  
 2. Planner 规划：在 CEX 卖出 ETH（或做空永续），同时构建一笔在 DEX 买入 ETH 的交易。
 3. Risk Guard 校验后，链下 Executor 提交 CEX 订单，同时**通过已授权的 EOA 调用链上 `StrategyRouter.executeDexSwap`**，并附带严格的价格保护。
