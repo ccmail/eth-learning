@@ -13,6 +13,13 @@
 - 合约：当前仅提供接口/占位实现，用于约束外部交互语义与事件；后续可接入 Foundry/Hardhat 编译与测试。
 - 链下：`offchain/main.py` 提供基础 CLI，模块均为占位实现，可逐步替换为真实逻辑。
 
+### 运行链下骨架
+1) 可选：复制配置模板并按需填写
+   - `cp .env.example .env`
+2) 运行演示流水线（无需外部依赖）
+   - `python3 -m offchain.main --service all`
+   - 或分别运行某个子模块：`python3 -m offchain.main --service market|planner|executor`
+
 ## 后续路线
 1) 完善合约安全约束（Timelock、事件、白名单、限额、暂停开关）。
 2) 接入聚合器/DEX 的接口与防滑点保护；引入库后进行单元测试。
