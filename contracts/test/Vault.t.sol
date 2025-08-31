@@ -6,7 +6,7 @@ import "../src/interfaces/IERC20.sol";
 import "./mocks/MockERC20.sol";
 
 contract VaultCaller {
-    function tryWithdrawERC20(address vault, address token, address to, uint256 amount) external returns (bool ok) {
+    function tryWithdrawERC20(address payable vault, address token, address to, uint256 amount) external returns (bool ok) {
         try Vault(vault).withdrawERC20(token, to, amount) {
             return true;
         } catch {
@@ -43,10 +43,9 @@ contract VaultTest {
         v.depositERC20(address(t), 100 ether);
 
         VaultCaller c = new VaultCaller();
-        bool ok = c.tryWithdrawERC20(address(v), address(t), address(this), 10 ether);
+        bool ok = c.tryWithdrawERC20(payable(address(v)), address(t), address(this), 10 ether);
         // should fail because caller does not have OWNER_ROLE
         assert(!ok);
         assert(t.balanceOf(address(v)) == 100 ether);
     }
 }
-

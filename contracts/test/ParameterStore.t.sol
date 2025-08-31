@@ -47,4 +47,3 @@ contract ParameterStoreTest {
         assert(reverted);
     }
 }
-
