@@ -20,6 +20,14 @@
    - `python3 -m offchain.main --service all`
    - 或分别运行某个子模块：`python3 -m offchain.main --service market|planner|executor`
 
+### 运行合约测试（Foundry）
+1) 安装 Foundry（本地一次性）
+   - macOS/Linux：`curl -L https://foundry.paradigm.xyz | bash`，然后 `foundryup`
+2) 在项目根目录运行
+   - `forge test -vv`
+3) 说明
+   - 本仓库已提供 `foundry.toml`，测试位于 `contracts/test/`，不依赖外部库，可离线运行。
+
 ## 后续路线
 1) 完善合约安全约束（Timelock、事件、白名单、限额、暂停开关）。
 2) 接入聚合器/DEX 的接口与防滑点保护；引入库后进行单元测试。
@@ -116,3 +124,16 @@
 - 代码生成遵循上述契约（输入/输出结构、异常/事件语义）；遇到不确定处优先补充测试再实现。
 - 提交规范：`type(scope): subject`（如 `feat(offchain): ...`、`test(contracts): ...`）。
 - 对外部依赖新增需在 PR 中说明用途与风险，并补充相应测试。
+
+## 什么是 Foundry？
+- 工具集：Foundry 是一套针对 Solidity 的高性能开发工具链，包含：
+  - `forge`：编译、测试、覆盖率与模糊测试；
+  - `cast`：与链交互的命令行工具（读写 RPC、签名、编码等）；
+  - `anvil`：本地以太坊节点，便于调试与模拟；
+- 特点：
+  - 编译/测试速度快，原生支持 Fuzz/Invariant 测试与丰富的 Cheatcodes；
+  - 与主流库（OpenZeppelin、forge-std）生态兼容；
+  - 配置简洁，适合安全与性能要求高的合约工程；
+- 本项目集成：
+  - 已配置 `foundry.toml`（src/test 路径、编译器、优化参数）；
+  - 提供最小可运行的合约测试（不依赖外部库，便于离线环境快速验证）。
